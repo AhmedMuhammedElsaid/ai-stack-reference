@@ -17,11 +17,13 @@ It is written for experienced engineers who want both:
 - [The 4 Layers Explained](#the-4-layers-explained)
 - [Comparison Table](#comparison-table)
 - [Layer-by-Layer Build Comparison (Examples + Pro Links)](#layer-by-layer-build-comparison-examples--pro-links)
+- [Complexity, ROI, and Team Readiness Matrix](#complexity-roi-and-team-readiness-matrix)
 - [When to Use What (Decision Flow)](#when-to-use-what-decision-flow)
 - [Frontend Engineer Examples](#frontend-engineer-examples)
 - [How to Communicate with Each Layer](#how-to-communicate-with-each-layer)
 - [Prompt and Agent Templates](#prompt-and-agent-templates)
 - [Best Practices](#best-practices)
+- [Token Cost Control Playbook (Save Tokens, Reduce Burn)](#token-cost-control-playbook-save-tokens-reduce-burn)
 - [Common Failure Modes and Fixes](#common-failure-modes-and-fixes)
 - [Production Rollout Path](#production-rollout-path)
 - [Glossary](#glossary)
@@ -199,6 +201,24 @@ Engineering reality check:
 | AI Tool | A single UI action (rewrite, summarize, classify) | "Make this paragraph concise" button in CMS | Mixing too many jobs into one prompt | [Vercel AI SDK UI](https://sdk.vercel.ai/docs/ai-sdk-ui/overview) <br> [LlamaIndex TS](https://ts.llamaindex.ai/) |
 | LLM Agent | A bounded repo assistant with 3-5 tools | "Investigate failing test and propose patch" | No step limits, no guardrails, overlapping tool descriptions | [LangGraph Quickstart](https://langchain-ai.github.io/langgraph/tutorials/get-started/1-build-basic-chatbot/) <br> [Model Context Protocol](https://modelcontextprotocol.io/introduction) |
 | Agentic AI System | A planner-worker-reviewer workflow with checkpoints | "Nightly growth experiments with reporting and approvals" | Letting autonomy grow without budgets, traces, or human gates | [AutoGen AgentChat](https://microsoft.github.io/autogen/stable/user-guide/agentchat-user-guide/index.html) <br> [Temporal Durable Execution](https://docs.temporal.io/workflows) <br> [Langfuse](https://langfuse.com/docs) |
+
+---
+
+## Complexity, ROI, and Team Readiness Matrix
+
+Use this matrix before choosing your layer. It helps avoid overbuilding too early.
+
+| Layer | Delivery speed | Expected ROI timeline | Team readiness needed | Ops overhead | Recommended stage |
+|---|---|---|---|---|---|
+| LLM | Fastest | Immediate to short-term | Low | Very low | Exploration and quick wins |
+| AI Tool | Fast | Short-term | Low to medium | Low | Production MVP features |
+| LLM Agent | Medium | Medium-term | Medium to high | Medium | Complex workflows with branching |
+| Agentic AI System | Slowest initially | Medium to long-term | High | High to very high | Mature teams with governance |
+
+Quick interpretation:
+- If team readiness is low, start with LLM or AI Tool.
+- If workflow branching is real and repeated, LLM Agent can pay off.
+- If business value requires long-running autonomy, consider Agentic AI with strict controls.
 
 ---
 
@@ -412,6 +432,123 @@ If you only implement a few things from this section, start with version pinning
 - Split actor and critic roles.
 - Use persistent state and auditable traces.
 - Require human approval for high-risk actions.
+
+---
+
+
+## Target Token Budgets by Feature Type
+
+Use these as starting points for practical, cost-effective limits. Adjust for your use case and model context window.
+
+| Feature Type | Typical Input Tokens | Typical Output Tokens | Max Calls per Task | Notes |
+|---|---|---|---|---|
+| Chat message (short) | 300–800 | 100–300 | 1 | User prompt + short reply |
+| Summarize doc/page | 1,500–4,000 | 200–600 | 1 | Use chunking for long docs |
+| Code review (PR diff) | 2,000–8,000 | 400–1,200 | 1 | Use file-by-file for large PRs |
+| Inline autocomplete | 100–400 | 20–80 | 1 | Per completion |
+| RAG answer | 1,000–2,500 | 150–400 | 1 | Top-3 chunks only |
+| LLM agent step | 300–1,500 | 100–400 | 8–12 | Per step, cap total steps |
+| Agentic system task | 1,000–4,000 | 200–800 | 20–50 | Per subtask, cap total budget |
+
+**How to use:**
+- Set hard caps in your API calls and agent configs.
+- Log actual token usage and tune limits as you observe real-world behavior.
+- For high-variance tasks (like RAG or agentic), start low and raise only if quality suffers.
+
+---
+## Token Cost Control Playbook (Save Tokens, Reduce Burn)
+
+This section is your practical guide to reduce token burn without killing quality.
+
+## Why token burn happens
+
+Most teams burn tokens because of four avoidable patterns:
+- sending too much irrelevant context every call
+- using expensive models for easy tasks
+- letting agents loop without hard limits
+- repeating the same work due to weak caching
+
+## Cost model mental shortcut
+
+Total cost grows with three multipliers:
+
+`Cost ~ (input_tokens + output_tokens) x number_of_calls x model_price`
+
+So you can reduce cost by shrinking any of the three factors.
+
+## High-impact token-saving levers
+
+| Lever | What to do | Typical impact | Where it helps most |
+|---|---|---|---|
+| Context minimization | Send only needed chunks, not entire docs | High | LLM, Tool, Agent |
+| Model routing | Use cheaper model for classify/route/extract; expensive model only for hard reasoning | High | Tool, Agent, Agentic |
+| Hard caps | Set max output tokens, max steps, max tool calls | High | Agent, Agentic |
+| Caching | Add exact-match and semantic cache for repeated prompts | Medium to high | Tool, Agent |
+| Structured outputs | Use strict schema to avoid verbose retries | Medium | Tool, Agent |
+| Prompt compression | Short system prompts and reusable templates | Medium | All layers |
+| Summarized memory | Store concise memory summaries instead of full transcripts | Medium to high | Agent, Agentic |
+
+## Practical tactics by layer
+
+### LLM layer
+
+- Keep system prompts short and versioned.
+- Cap `max_tokens` aggressively for predictable tasks.
+- Avoid sending the same instructions repeatedly if your SDK supports reusable context wrappers.
+
+### AI Tool layer
+
+- Use retrieval with small top-k (for example 3-5 chunks) instead of stuffing all documents.
+- Normalize inputs before prompting (trim whitespace, remove boilerplate, dedupe repeated text).
+- Cache by normalized prompt key and model version.
+
+### LLM Agent layer
+
+- Set `maxSteps` and `maxToolCalls` from day one.
+- Add repetition detection: stop if agent requests same tool with near-identical args multiple times.
+- Summarize tool outputs before appending to agent memory.
+- Use a cheap router model to decide whether a tool call is needed.
+
+### Agentic AI System layer
+
+- Use tiered model policy: planner=mid model, critic=mid model, hard reasoning=top model only when needed.
+- Persist compact state objects, not full chat logs.
+- Introduce budget governors per objective and per user.
+- Schedule periodic memory compression jobs to prevent context bloat.
+
+## Anti-token-burn guardrails checklist
+
+- [ ] Per-request `max_input_tokens` guard
+- [ ] Per-request `max_output_tokens` guard
+- [ ] Per-task call budget
+- [ ] Per-agent step budget
+- [ ] Model routing policy (cheap -> expensive escalation)
+- [ ] Cache hit-rate dashboard
+- [ ] Token spend dashboard by feature and user tier
+- [ ] Auto-stop on runaway loops
+
+## Example budget policy (copy and adapt)
+
+```text
+Policy: Support Assistant v1
+- max input tokens/request: 6,000
+- max output tokens/request: 700
+- max calls/task: 6
+- max agent steps/task: 8
+- default model: low-cost fast model
+- escalation model: high-reasoning model only on confidence < 0.65 or explicit user escalation
+- cache TTL: 24h for semantic-equivalent prompts
+- kill switch: stop task if spend > $0.15 per session
+```
+
+## Professional links for token optimization
+
+- OpenAI Prompt Caching: https://platform.openai.com/docs/guides/prompt-caching
+- OpenAI Background and Cost Controls: https://platform.openai.com/docs/guides/production-best-practices
+- Anthropic Prompt Engineering: https://docs.anthropic.com/en/docs/build-with-claude/prompt-engineering/overview
+- Anthropic Token Counting: https://docs.anthropic.com/en/docs/build-with-claude/token-counting
+- LangSmith Cost Tracking: https://docs.smith.langchain.com/observability/how_to_guides/log_llm_trace
+- Langfuse Cost and Usage Tracking: https://langfuse.com/docs/observability/features/token-and-cost-tracking
 
 ---
 
